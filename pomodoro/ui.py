@@ -104,7 +104,7 @@ class PomodoroUI:
             phase_text.append("  (PAUSED)", style=Style(color="yellow"))
 
         # Time display - large format
-        mins, secs = divmod(self._remaining, 60)
+        mins, secs = divmod(int(self._remaining), 60)
         time_str = f"{mins:02d}:{secs:02d}"
 
         # Progress ratio

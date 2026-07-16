@@ -1,5 +1,6 @@
 import asyncio
-import signal
+import sys
+import traceback
 
 import click
 from rich.live import Live
@@ -16,7 +17,7 @@ from pomodoro.utils import send_notification, play_bell
 @click.option("--work", default=25, help="Work duration in minutes")
 @click.option("--short-break", default=5, help="Short break duration in minutes")
 @click.option("--long-break", default=15, help="Long break duration in minutes")
-@click.option("--cycles", default=4, help="Number of work sessions before a long break")
+@click.option("--cycles", default=4, help="Work sessions before a long break")
 @click.pass_context
 def main(ctx, work, short_break, long_break, cycles):
     """A terminal-based Pomodoro Timer."""
@@ -27,7 +28,14 @@ def main(ctx, work, short_break, long_break, cycles):
             long_break_minutes=long_break,
             cycles=cycles,
         )
-        asyncio.run(_run_timer(config))
+        try:
+            asyncio.run(_run_timer(config))
+        except KeyboardInterrupt:
+            pass
+        except Exception as e:
+            rprint(f"\n[red]Error:[/red] {e}")
+            traceback.print_exc()
+            sys.exit(1)
 
 
 async def _run_timer(config):
@@ -36,49 +44,32 @@ async def _run_timer(config):
     ui = PomodoroUI()
     completed_count = 0
 
-    # Signal handling for clean exit
-    loop = asyncio.get_event_loop()
-    loop.add_signal_handler(signal.SIGINT, timer.stop)
-
-    # Start keyboard listener
+    # Start keyboard listener thread
     ui.start_listener()
 
-    timer.on_tick = lambda remaining, total, phase: ui.update(
-        remaining=remaining,
-        total=total,
-        phase=phase,
-        completed=completed_count,
-        current_cycle=timer.current_cycle,
-        cycles=config.cycles,
-        paused=timer.paused,
-    )
-
-    timer.on_complete = lambda: _on_complete(completed_count)
-
-    def _on_complete(count):
+    def on_complete():
         nonlocal completed_count
         completed_count += 1
         record_session()
         send_notification("Pomodoro", "Good job! Session complete.")
         play_bell()
 
-    # Inject cycle update notification
+    timer.on_complete = on_complete
+
+    # Patch _next_phase for break/work notifications
     original_next = timer._next_phase
 
-    def _patched_next():
+    def patched_next():
         phase = original_next()
         if phase != Phase.WORK:
-            send_notification(
-                "Pomodoro",
-                f"Time for a {'long' if phase == Phase.LONG_BREAK else 'short'} break!",
-            )
-            play_bell()
+            name = "long" if phase == Phase.LONG_BREAK else "short"
+            send_notification("Pomodoro", f"Time for a {name} break!")
         else:
             send_notification("Pomodoro", "Break is over. Time to focus!")
-            play_bell()
+        play_bell()
         return phase
 
-    timer._next_phase = _patched_next
+    timer._next_phase = patched_next
 
     with Live(ui.render(), refresh_per_second=10, screen=True) as live:
         async def ui_updater():
@@ -95,7 +86,6 @@ async def _run_timer(config):
                 live.update(ui.render())
                 await asyncio.sleep(0.1)
 
-        # Handle keyboard input
         async def input_handler():
             while timer.running:
                 key = ui.get_key()
@@ -110,7 +100,6 @@ async def _run_timer(config):
                     break
                 await asyncio.sleep(0.05)
 
-        # Run timer, UI updater, and input handler concurrently
         await asyncio.gather(
             timer.run(),
             ui_updater(),
