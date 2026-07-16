@@ -53,9 +53,6 @@ async def _run_timer(config):
         paused=timer.paused,
     )
 
-    timer.on_phase_change = lambda phase, duration: ui._phase_changed(phase)
-    # We override update directly in tick instead
-
     timer.on_complete = lambda: _on_complete(completed_count)
 
     def _on_complete(count):
