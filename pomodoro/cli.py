@@ -1,5 +1,7 @@
 import asyncio
 import sys
+import termios
+import tty
 import traceback
 
 import click
@@ -32,10 +34,6 @@ def main(ctx, work, short_break, long_break, cycles):
             asyncio.run(_run_timer(config))
         except KeyboardInterrupt:
             pass
-        except Exception as e:
-            rprint(f"\n[red]Error:[/red] {e}")
-            traceback.print_exc()
-            sys.exit(1)
 
 
 async def _run_timer(config):
@@ -43,9 +41,13 @@ async def _run_timer(config):
     timer = PomodoroTimer(config)
     ui = PomodoroUI()
     completed_count = 0
+    stdin_fd = sys.stdin.fileno()
 
-    # Start keyboard listener thread
-    ui.start_listener()
+    # Save original terminal settings
+    old_term = None
+    if sys.stdin.isatty():
+        old_term = termios.tcgetattr(stdin_fd)
+        tty.setcbreak(stdin_fd)
 
     def on_complete():
         nonlocal completed_count
@@ -71,40 +73,56 @@ async def _run_timer(config):
 
     timer._next_phase = patched_next
 
-    with Live(ui.render(), refresh_per_second=10, screen=True) as live:
-        async def ui_updater():
-            while timer.running:
-                ui.update(
-                    remaining=timer.remaining,
-                    total=timer.total,
-                    phase=timer.phase,
-                    completed=completed_count,
-                    current_cycle=timer.current_cycle,
-                    cycles=config.cycles,
-                    paused=timer.paused,
-                )
-                live.update(ui.render())
-                await asyncio.sleep(0.1)
+    def on_tick(remaining, total, phase):
+        ui.update(remaining, total, phase,
+                  completed=completed_count,
+                  current_cycle=timer.current_cycle,
+                  cycles=config.cycles,
+                  paused=timer.paused)
 
-        async def input_handler():
-            while timer.running:
-                key = ui.get_key()
-                if key == "p":
-                    timer.pause()
-                elif key == "r":
-                    timer.resume()
-                elif key == "s":
-                    timer.skip()
-                elif key == "q":
-                    timer.stop()
-                    break
-                await asyncio.sleep(0.05)
+    timer.on_tick = on_tick
 
-        await asyncio.gather(
-            timer.run(),
-            ui_updater(),
-            input_handler(),
-        )
+    try:
+        with Live(ui.render(), refresh_per_second=10, screen=True) as live:
+            loop = asyncio.get_event_loop()
+
+            # Set up async stdin reader for keyboard input
+            loop.add_reader(stdin_fd, _on_stdin, timer)
+
+            async def ui_updater():
+                while timer.running:
+                    live.update(ui.render())
+                    await asyncio.sleep(0.1)
+
+            await asyncio.gather(
+                timer.run(),
+                ui_updater(),
+            )
+
+            loop.remove_reader(stdin_fd)
+    finally:
+        # Restore terminal settings
+        if old_term is not None:
+            try:
+                termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_term)
+            except termios.error:
+                pass
+
+
+def _on_stdin(timer):
+    """Called by asyncio when data is available on stdin."""
+    try:
+        ch = sys.stdin.read(1)
+        if ch == "p":
+            timer.pause()
+        elif ch == "r":
+            timer.resume()
+        elif ch == "s":
+            timer.skip()
+        elif ch == "q":
+            timer.stop()
+    except (OSError, termios.error):
+        pass
 
 
 @main.command()
